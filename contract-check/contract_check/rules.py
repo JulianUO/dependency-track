@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .javasrc import Annotation, JavaType, TypeRef, Variable, split_commas
 from .service import Call, Endpoint, Service, annotation
@@ -185,8 +185,11 @@ class Analysis:
         self.findings: list[Finding] = []
         self.coverage: Counter = Counter()
         self.unconnected: dict[str, set[str]] = {}
+        self.cap = ERROR
 
     def add(self, rule: str, severity: str, service: str, file: str, line: int, message: str, key: str) -> None:
+        if rule.startswith("CT") and SEVERITY_ORDER[severity] > SEVERITY_ORDER[self.cap]:
+            severity = self.cap
         if self.ignored(self.services[service], file, line, rule):
             return
         self.findings.append(Finding(rule, severity, service, file, line, message, key))
@@ -367,6 +370,14 @@ class Analysis:
 
     # --- the contract between a caller and its provider ----------------------
 
+    def named_target(self, service: Service, hint: frozenset) -> str | None:
+        """The one other connected service that the base URL's names point to, if exactly one."""
+        squash = lambda text: re.sub(r"[^a-z0-9]", "", text.lower())
+        words = [squash(w) for w in hint]
+        found = {s.name for s in self.services.values() if s is not service
+                 and any(len(n) >= 4 and n in w for name in s.names for n in [squash(_canonical(name))] for w in words)}
+        return found.pop() if len(found) == 1 else None
+
     def targets(self, service: Service, call: Call) -> list[Service] | None:
         """Services the call can reach, or None when it names one that is not connected."""
         if call.target:
@@ -380,20 +391,41 @@ class Analysis:
         return list(self.services.values())
 
     def contract(self, service: Service, call: Call) -> None:
+        hinted = False
+        if call.partial and not call.target:
+            call = replace(call, target=self.named_target(service, call.hint))
+            hinted = bool(call.target)
+        # One literal segment and no name for the target is a guess: it never fails a build.
+        if call.partial and not call.target:
+            names = {re.sub(r"[^a-z0-9]", "", w.lower()) for w in [*call.hint, call.owner.split(".")[0]]}
+            if any(re.sub(r"[^a-z0-9]", "", x.lower()) in n for x in self.external for n in names if len(x) >= 4):
+                self.coverage["calls_external"] += 1
+                return
+        literals = sum(p not in ("", "{}") for p in call.path.split("/"))
+        self.cap = WARNING if call.partial and not hinted and literals < 2 else ERROR
         targets = self.targets(service, call)
         if targets is None:
             self.coverage["calls_not_verified"] += 1
             return
+        if call.partial and not call.target:
+            targets = [s for s in targets if s is not service]
         endpoints = [e for s in targets for e in s.endpoints]
-        same_path = _match(call.path, endpoints)
+        same_path = _match(call.path, endpoints, call.partial)
         key = f"{call.owner}|{call.method} {call.path}"
+        # The caller's path may start with the provider's context root, which the sources rarely state.
+        parts = call.path.split("/")
+        for drop in (1, 2):
+            if same_path or len(parts) <= drop + 1 or "{}" in parts[1 : drop + 1]:
+                break
+            same_path = _match("/".join(["", *parts[drop + 1 :]]), endpoints, True)
         if not same_path:
             # A service that does not say who it calls may be calling someone who is not connected.
             certain = bool(call.target)
-            if any(s.open_routes for s in targets) or not endpoints or (not certain and len(self.services) < 2):
+            if any(s.open_routes for s in targets) or (call.partial and not call.target) or not endpoints or (not certain and len(self.services) < 2):
                 self.coverage["calls_not_verified"] += 1
                 return
-            self.add("CT001", ERROR if certain else WARNING, service.name, call.file, call.line,
+            # With only the end of the path known, the target is a guess from a name.
+            self.add("CT001", ERROR if certain and not call.partial else WARNING, service.name, call.file, call.line,
                      f"{call.method} {call.path}: no route like this in {', '.join(s.name for s in targets)}", key)
             return
         accepted = [e for e in same_path if call.method in ("ANY", e.method) or e.method == "ANY"]
@@ -545,11 +577,15 @@ def _enum_constants(service: Service, decl: JavaType) -> list[str]:
     return constants
 
 
-def _match(path: str, endpoints: list[Endpoint]) -> list[Endpoint]:
+def _match(path: str, endpoints: list[Endpoint], partial: bool = False) -> list[Endpoint]:
     wanted = path.split("/")
-    best, score = [], -1
+    best, score = [], (-1, 0)
     for endpoint in endpoints:
         parts = endpoint.path.split("/")
+        dropped = 0
+        if partial and len(parts) > len(wanted):
+            dropped = len(parts) - len(wanted)
+            parts = ["", *parts[dropped + 1 :]]
         if parts[-1] == "**" and len(wanted) >= len(parts) - 1:
             parts = parts[:-1] + wanted[len(parts) - 1 :]
         if len(parts) != len(wanted):
@@ -557,7 +593,11 @@ def _match(path: str, endpoints: list[Endpoint]) -> list[Endpoint]:
         # A caller's variable may stand for a literal; a caller's literal may fill a provider variable.
         if not all(a == b or "{}" in (a, b) for a, b in zip(wanted, parts)):
             continue
-        exact = sum(a == b for a, b in zip(wanted, parts))
+        # Among equal matches, the route that needs less of a hidden prefix wins.
+        exact = (sum(a == b for a, b in zip(wanted, parts)), -dropped)
+        # With the start of the path unknown, a variable alone proves nothing: one segment must be literal.
+        if partial and not any(a == b and a not in ("", "{}") for a, b in zip(wanted, parts)):
+            continue
         if exact > score:
             best, score = [endpoint], exact
         elif exact == score:

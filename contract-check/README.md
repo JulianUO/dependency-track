@@ -79,18 +79,30 @@ or calls something outside your control.
 | Side      | Recognized                                                                                        |
 |:----------|:--------------------------------------------------------------------------------------------------|
 | Providers | Spring MVC and JAX-RS resources written in Java                                                   |
-| Callers   | Feign and MicroProfile REST clients, `RestTemplate`, `WebClient`, `fetch` and axios-like clients  |
+| Callers   | Feign and MicroProfile REST clients, JAX-RS `client.target`, `HttpClient` base classes with `getBaseUrl()`, `RestTemplate`, `WebClient`, `fetch`, axios  |
 | Payloads  | Java classes and records, Jackson property names, Jakarta Validation annotations                  |
 
 ## Limits
 
-* A clean run does not mean the contracts are correct. The summary says how many calls and payloads
-  could not be verified: maps, generic JSON, computed URLs, custom serialization and ambiguous names are skipped.
+* A clean run does not mean the contracts are correct. The summary says how many calls were not matched
+  to a route, and how many payloads could not be verified: maps, generic JSON, computed URLs, custom serialization and ambiguous names are skipped.
 * JavaScript and TypeScript callers are checked for route and method only, not for payloads.
 * When a route cannot be read (an unknown constant, an interface that is not in the sources),
   missing-route findings are suppressed for that service.
 * Jackson is read from field names, getters, `@JsonProperty`, `@JsonAlias` and `@JsonFormat`.
   Global naming strategies and mix-ins are not.
+* URLs are read from literals, constants, `+`, `concat`, `String.format`, local variables, URI builders, and
+  helpers or static methods that are a single `return`. A URL received as a parameter, loaded from data,
+  or assembled in a loop or a branch is not guessed. Calls in `*IT.java` files are skipped.
+* Name systems you do not own in `external` (such as `keycloak`): their calls are counted apart.
+  An alias in `services` that appears in a URL property name tells apart services with the same route.
+* JAX-RS `client.target` calls are followed through fields, locals and helper methods of the same class.
+  A target received from another class is counted as not verified.
+  When the base URL comes from configuration, only the end of the path is compared, and its name
+  (such as `ledgerServiceUrl`) is used to tell which connected service it is.
+* A base class over an HTTP library is recognized by this shape: the subclass declares `getBaseUrl()` and calls
+  `execute<Get|Post|Put|Patch|Delete>Method(source, type[, entity], path)` or `executeMethodWithoutPath`.
+  Headers and query strings added by the base are not checked.
 * It does not read OpenAPI files, queues or gRPC. Routes generated from an OpenAPI file, such as
   Dependency-Track's API v2, are not seen unless the generated sources are present.
 * It cannot tell whether a record belongs to the caller, whether a state allows an operation,

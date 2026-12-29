@@ -10,7 +10,9 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .javasrc import Annotation, JavaType, Method, Token, TypeRef, Variable, parse, split_commas, unquote
+from .jaxrs import HOLDERS, Evaluator, trim_query, uses_jaxrs_client
+from .urls import Target, Urls
+from .javasrc import _Parser, Annotation, JavaType, Method, Token, TypeRef, Variable, parse, split_commas, unquote
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".idea"}
 # Build output only next to a build file: `adapter/out` is a normal Java package.
@@ -59,6 +61,8 @@ class Call:
     query: set[str] | None = None  # None: the call does not say which parameters it sends
     headers: set[str] | None = None
     context: JavaType | None = None
+    partial: bool = False  # only the end of the path is known
+    hint: frozenset = frozenset()
 
 
 @dataclass
@@ -108,6 +112,14 @@ def constant(service: Service, context: JavaType, tokens: list[Token], seen: fro
             return None
         owner = context if len(words) == 1 else service.resolve(TypeRef(words[-3]), context)
         found = next((f for f in owner.fields if f.name == words[-1] and f.init), None) if owner else None
+        if found is None and len(words) == 1:
+            owners = _supertypes(service, context, {context.qualified})[0]
+            owners += [t for i in context.imports if i.endswith(f".{words[0]}")
+                       for t in [service.resolve(TypeRef(i.split(".")[-2]), context)] if t]
+            for candidate in owners:
+                if found := next((f for f in candidate.fields if f.name == words[0] and f.init), None):
+                    owner = candidate
+                    break
         if found is None or (owner.kind != "interface" and "final" not in found.modifiers) or (owner.qualified, found.name) in seen:
             return None
         value = constant(service, owner, found.init, seen | {(owner.qualified, found.name)})
@@ -207,14 +219,23 @@ def load(name: str, root: Path, prefix: str | None = None, aliases: list[str] | 
     for decl in java:
         service.types.setdefault(decl.name, []).append(decl)
     base = prefix if prefix is not None else context
-    application = next((a.strings("value")[0] for t in java if (a := annotation(t.annotations, "ApplicationPath")) and a.strings("value")), "")
+    applications: dict[str, str] = {}
+    for t in java:
+        if found := annotation(t.annotations, "ApplicationPath"):
+            applications[_module(root, t.path)] = next(iter(mapped_paths(service, t, found)), "")
     for decl in java:
         if annotation(decl.annotations, "FeignClient", "RegisterRestClient") or (decl.kind == "interface" and annotation(decl.annotations, "HttpExchange")):
             _feign(service, decl)
         else:
-            _endpoints(service, _inherit(service, decl), base, application if prefix is None else "")
+            _endpoints(service, _inherit(service, decl), base, applications.get(_module(root, decl.path), next(iter(applications.values()))
+                       if len(applications) == 1 else "") if prefix is None else "")
+        if re.search(r"IT\.java$", decl.path):
+            continue
         for method in decl.methods:
             _rest_calls(service, decl, method)
+        if uses_jaxrs_client(decl):
+            _jaxrs_calls(service, decl)
+        _base_class_calls(service, decl)
     for rel, text in scripts:
         _script_calls(service, rel, text)
     return service
@@ -239,10 +260,16 @@ def _inherit(service: Service, decl: JavaType) -> JavaType:
     if decl.kind != "class" or "abstract" in (getattr(decl, "modifiers", None) or set()):
         return decl
     parents, unknown = _supertypes(service, decl, {decl.qualified})
-    methods = {(m.name, len(m.params)): m for m in decl.methods}
+    signature = lambda m: (m.name, tuple(p.type.name for p in m.params))
+    methods = {signature(m): m for m in decl.methods}  # by parameter types: overloads map different routes
     for parent in parents:
         for inherited in parent.methods:
-            key = (inherited.name, len(inherited.params))
+            key = signature(inherited)
+            if key not in methods:  # a generic parameter is named differently on each side
+                alike = [k for k, m in methods.items() if m.name == inherited.name and len(m.params) == len(inherited.params)
+                         and any(a.name == "Override" for a in m.annotations)
+                         and any(len(p.type.name) <= 2 for p in inherited.params)]
+                key = alike[0] if len(alike) == 1 else key
             own = methods.get(key)
             if own is None:
                 methods[key] = inherited
@@ -258,6 +285,14 @@ def _inherit(service: Service, decl: JavaType) -> JavaType:
         if any(annotation(m.annotations, "Override") and not annotation(m.annotations, "Path", *SPRING_VERBS, *JAXRS_VERBS) for m in methods.values()):
             service.open_routes = True
     return replace(decl, annotations=annotations, methods=list(methods.values()))
+
+
+def _module(root: Path, rel: str) -> str:
+    """The closest directory with a build file."""
+    for parent in Path(rel).parents:
+        if any((root / parent / name).is_file() for name in BUILD_FILES):
+            return parent.as_posix()
+    return "."
 
 
 def _spring_mapping(annotations: list[Annotation]) -> tuple[list[str], Annotation] | None:
@@ -304,6 +339,8 @@ def _endpoints(service: Service, decl: JavaType, base: str, application: str) ->
                             verb, join_path(base, prefix, path), service.name, decl, method, body,
                             _spring_required(method, "RequestParam"), _spring_required(method, "RequestHeader")))
         verb = next((a.name for a in method.annotations if a.name in JAXRS_VERBS), None)
+        if class_path and not verb and annotation(method.annotations, "Path"):
+            service.open_routes = True  # a sub-resource locator serves routes declared elsewhere
         if verb and class_path and decl.kind != "interface":
             sub = annotation(method.annotations, "Path")
             body = next((p for p in method.params if not any(a.name in JAXRS_PARAMS for a in p.annotations)), None)
@@ -386,31 +423,15 @@ def _close(tokens: list[Token], start: int) -> int:
     return len(tokens) - 1
 
 
-def _url(expression: list[Token], constants: dict[str, str]) -> tuple[str, str | None] | None:
-    """(path, target host) of a URL expression made of literals, constants and variables."""
-    pieces = []
-    terms: list[list[Token]] = [[]]
-    depth = 0
-    for tok in expression:
-        depth += tok.text == "("
-        depth -= tok.text == ")"
-        if tok.text == "+" and depth == 0:
-            terms.append([])
-        else:
-            terms[-1].append(tok)
-    for term in terms:
-        if len(term) == 1 and term[0].kind == "str":
-            pieces.append(unquote(term[0].text))
-        elif len(term) == 1 and term[0].text in constants:
-            pieces.append(constants[term[0].text])
-        else:
-            pieces.append("\0")
-    text = "".join(pieces)
-    host = re.match(r"https?://([\w-]+)(?::\d+)?", text)
-    path = text[host.end() :] if host else re.sub(r"^\0", "", text)
-    if not path.startswith("/") or not any(seg and "\0" not in seg and "{" not in seg for seg in path.split("?")[0].split("/")):
-        return None
-    return normalize_path(path.replace("\0", "{}")), host.group(1) if host else None
+def _urls(service: Service, decl: JavaType) -> Urls:
+    return Urls(decl, lambda context, term: constant(service, context, term), service.resolve, _close)
+
+
+def _url(urls: Urls, expression: list[Token], method: Method) -> tuple[str, Target] | None:
+    """(path, target) of a URL expression, when at least one segment of the path is literal."""
+    target = urls.target(expression, method)
+    path = normalize_path(trim_query(target.path).replace("\0", "{}"))
+    return (path, target) if any(part != "{}" for part in path.split("/") if part) else None
 
 
 def _local_type(method: Method, expression: list[Token], decl: JavaType) -> TypeRef | None:
@@ -441,10 +462,7 @@ def _class_literal(args: list[list[Token]]) -> TypeRef | None:
 
 def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
     body = method.body
-    constants = {
-        f.name: c for f in decl.fields
-        if "final" in f.modifiers and f.init and (c := constant(service, decl, f.init)) is not None
-    }
+    urls = _urls(service, decl)
     literal_base = None
     for k in range(1, len(body) - 2):
         if body[k].text == "baseUrl" and body[k - 1].text == "." and body[k + 2].kind == "str":
@@ -470,7 +488,7 @@ def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
             if verb is None:
                 found = re.search(r"HttpMethod\.(\w+)", " ".join("".join(t.text for t in a) for a in args[1:2]))
                 verb = found.group(1) if found else None
-            url = _url(args[0], constants)
+            url = _url(urls, args[0], method)
             if verb and url:
                 sent = None
                 if name in ("postForObject", "postForEntity", "patchForObject", "put") and len(args) > 1:
@@ -482,15 +500,16 @@ def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
                     if entity[:2] == ["new", "HttpEntity"] and "(" in entity:
                         inner = split_commas(args[2][entity.index("(") + 1 : -1])
                         sent = _local_type(method, inner[0], decl) if inner else None
-                call = Call(verb, url[0], service.name, url[1], decl.path, body[j].line, f"{decl.name}.{method.name}",
-                            sent, _class_literal(args[1:]), context=decl)
+                call = Call(verb, url[0], service.name, url[1].host, decl.path, body[j].line, f"{decl.name}.{method.name}",
+                            sent, _class_literal(args[1:]), context=decl, partial=not url[1].base_known, hint=url[1].hint)
             else:
                 service.unread_calls += 1
         elif uses_web_client and name == "uri" and args:
-            url = _url(args[0], constants)
-            if url and literal_base and not url[1]:
+            url = _url(urls, args[0], method)
+            if url and literal_base and not url[1].base_known:
                 host = re.match(r"https?://([\w-]+)(?::\d+)?", literal_base)
-                url = (join_path(literal_base[host.end() :] if host else literal_base, url[0]), host.group(1) if host else None)
+                url = (join_path(literal_base[host.end() :] if host else literal_base, url[0]),
+                       replace(url[1], host=host.group(1) if host else None, base_known=True))
             elif url is None:
                 service.unread_calls += 1
             verb = None
@@ -501,7 +520,8 @@ def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
                 if body[back].text == ";":
                     break
             if verb and url:
-                call = Call(verb, url[0], service.name, url[1], decl.path, body[j].line, f"{decl.name}.{method.name}", context=decl)
+                call = Call(verb, url[0], service.name, url[1].host, decl.path, body[j].line, f"{decl.name}.{method.name}", context=decl,
+                            partial=not url[1].base_known, hint=url[1].hint)
                 k = end + 1
                 while k < len(body) - 1 and body[k].text != ";":
                     if body[k].text in ("bodyValue", "body") and body[k + 1].text == "(":
@@ -511,6 +531,89 @@ def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
                     k += 1
         if call:
             service.calls.append(call)
+
+
+def _jaxrs_calls(service: Service, decl: JavaType) -> None:
+    evaluator = Evaluator(decl, _urls(service, decl))
+    for method in decl.methods:
+        if method.returns and method.returns.name in HOLDERS:
+            continue
+        evaluator.scan(method, dict(evaluator.fields))
+    # A filter adds headers that the calling code never shows.
+    filtered = any("ClientRequestFilter" in r.name for found in service.types.values() for t in found for r in t.implements)
+    service.unread_calls += evaluator.unread
+    for found in evaluator.found:
+        state, method = found["state"], found["method_ref"]
+        path = normalize_path(trim_query(state.path).replace("\0", "{}"))
+        if not any(part != "{}" for part in path.split("/") if part):
+            service.unread_calls += 1
+            continue
+        body = _local_type(method, found["body"], decl) if found["body"] else None
+        service.calls.append(Call(
+            found["method"], path, service.name, state.host, decl.path, found["line"], f"{decl.name}.{method.name}",
+            body, found["response"], set(state.query),
+            set(state.headers) if state.headers and not filtered else None, decl, not state.base_known, state.hint))
+
+
+EXECUTE = re.compile(r"execute(Get|Post|Put|Patch|Delete)Method$|executeMethodWithoutPath$")
+
+
+def _is_timeout(expression: list[Token]) -> bool:
+    return expression[0].kind == "num" or any("timeout" in t.text.lower() for t in expression if t.kind == "id")
+
+
+def _base_class_calls(service: Service, decl: JavaType) -> None:
+    """Repositories that extend an HTTP base class: the subclass gives `getBaseUrl()` and calls
+    `execute<Verb>Method(source, type[, entity], path, ...)`."""
+    calls = [(m, j, t) for m in decl.methods for j, t in enumerate(m.body[:-1]) if EXECUTE.match(t.text) and m.body[j + 1].text == "("]
+    if not calls:
+        return
+    chain = [decl, *_supertypes(service, decl, {decl.qualified})[0]]
+    owner, getter = next(((t, m) for t in chain for m in t.methods if m.name == "getBaseUrl" and not m.params and m.body), (None, None))
+    if getter is None:
+        if decl.extends:
+            service.unread_calls += len(calls)
+        return
+    words = [t.text for t in getter.body]
+    returned = getter.body[words.index("return") + 1 : -1] if "return" in words else []
+    base = _urls(service, owner).target(returned, getter)
+    urls = _urls(service, decl)
+    for method, j, tok in calls:
+            body = method.body
+            args = split_commas(body[j + 2 : _close(body, j + 1)])
+            verb, sent, url = EXECUTE.match(tok.text).group(1), None, None
+            if verb is None:  # (source, "VERB", type, entity[, id])
+                if len(args) < 3 or args[1][0].kind != "str":
+                    service.unread_calls += 1
+                    continue
+                verb, type_at, sent = unquote(args[1][0].text), 2, args[3] if len(args) > 3 else None
+                url = "/" + urls.text(args[4], method) if len(args) > 4 and not _is_timeout(args[4]) else ""
+            else:
+                type_at = 1
+                with_entity = verb in ("Post", "Put", "Patch")
+                sent = args[2] if with_entity and len(args) > 2 else None
+                path_arg = next((a for a in args[3 if with_entity else 2 :] if not _is_timeout(a)), None)
+                if path_arg:
+                    url = urls.text(path_arg, method)
+            path = normalize_path(trim_query(base.path + (url or "")).replace("\0", "{}"))
+            if url is None or url.startswith("\0") or not any(p != "{}" for p in path.split("/") if p):
+                service.unread_calls += 1
+                continue
+            response = None
+            if len(args) > type_at:
+                response = _class_literal([args[type_at]])
+                if response is None and [t.text for t in args[type_at][:2]] == ["new", "TypeReference"]:
+                    ref = _Parser(args[type_at][1:]).type_ref()
+                    response = ref.args[0] if ref and ref.args else None
+            payload = None
+            if sent is not None:
+                if len(sent) > 3 and sent[1].text == "(" and sent[-1].text == ")":  # toEntity(x)
+                    inner = split_commas(sent[2:-1])
+                    sent = inner[0] if len(inner) == 1 else sent
+                payload = _local_type(method, sent, decl)
+            service.calls.append(Call(
+                verb.upper(), path, service.name, base.host, decl.path, tok.line, f"{decl.name}.{method.name}",
+                payload, response, None, None, decl, not base.base_known, base.hint))
 
 
 def strip_comments(text: str) -> str:
