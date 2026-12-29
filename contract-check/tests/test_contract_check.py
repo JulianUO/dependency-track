@@ -126,6 +126,45 @@ class Cli(unittest.TestCase):
         self.assertEqual(json.loads(out)["runs"][0]["results"][0]["level"], "error")
 
 
+class JaxRsClient(unittest.TestCase):
+    ROOT = Path(__file__).parent / "fixtures-jaxrs"
+
+    def test_targets_in_fields_helpers_and_builders(self):
+        report = findings(self.ROOT / "billing", self.ROOT / "ledger")
+        found = {(f["rule"], f["severity"], f["key"].split("|")[-1]) for f in report["findings"] if f["rule"].startswith("CT")}
+        # The base URL comes from configuration; its name says which service it is, so these are errors.
+        self.assertEqual(found, {
+            ("CT002", "error", "DELETE /v1/entries/{}"),
+            ("CT004", "error", "currency"),
+            ("CT007", "error", "total"),
+        })
+        self.assertEqual(report["coverage"]["calls"], 5)
+        self.assertEqual(report["coverage"]["calls_matched"], 4)
+
+    def test_base_class_repositories_and_urls_built_in_locals(self):
+        report = findings(self.ROOT / "shop", self.ROOT / "stock")
+        found = {(f["rule"], f["severity"], f["key"].split("|")[-1]) for f in report["findings"] if f["rule"].startswith("CT")}
+        self.assertEqual(found, {
+            ("CT001", "warning", "GET /vanished"),
+            ("CT002", "error", "DELETE /widgets/{}"),
+            ("CT004", "error", "sku"),
+            ("CT006", "warning", "name"),
+        })
+        # The search with a built query string and the callback to a URL taken from data are not guessed.
+        self.assertEqual(report["coverage"]["calls_not_verified"], 2)
+        self.assertEqual(report["coverage"]["calls_matched"], 5)
+
+    def test_a_target_received_from_elsewhere_is_counted_not_guessed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Client.java").write_text("""
+                import jakarta.ws.rs.client.WebTarget;
+                class Client { String load(WebTarget target) { return target.path("a").request().get(String.class); } }
+            """)
+            report = findings(tmp, self.ROOT / "ledger")
+            self.assertEqual(report["coverage"]["calls_not_verified"], 1)
+            self.assertEqual([f for f in report["findings"] if f["rule"].startswith("CT")], [])
+
+
 class ManualValidation(unittest.TestCase):
     def test_validate_property_on_each_element_of_a_list(self):
         with tempfile.TemporaryDirectory() as tmp:

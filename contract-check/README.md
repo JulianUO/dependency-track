@@ -79,7 +79,7 @@ or calls something outside your control.
 | Side      | Recognized                                                                                        |
 |:----------|:--------------------------------------------------------------------------------------------------|
 | Providers | Spring MVC and JAX-RS resources written in Java                                                   |
-| Callers   | Feign and MicroProfile REST clients, `RestTemplate`, `WebClient`, `fetch` and axios-like clients  |
+| Callers   | Feign and MicroProfile REST clients, JAX-RS `client.target`, `HttpClient` base classes with `getBaseUrl()`, `RestTemplate`, `WebClient`, `fetch`, axios  |
 | Payloads  | Java classes and records, Jackson property names, Jakarta Validation annotations                  |
 
 ## Limits
@@ -91,6 +91,13 @@ or calls something outside your control.
   missing-route findings are suppressed for that service.
 * Jackson is read from field names, getters, `@JsonProperty`, `@JsonAlias` and `@JsonFormat`.
   Global naming strategies and mix-ins are not.
+* JAX-RS `client.target` calls are followed through fields, locals and helper methods of the same class.
+  A target received from another class is counted as not verified.
+  When the base URL comes from configuration, only the end of the path is compared, and its name
+  (such as `ledgerServiceUrl`) is used to tell which connected service it is.
+* A base class over an HTTP library is recognized by this shape: the subclass declares `getBaseUrl()` and calls
+  `execute<Get|Post|Put|Patch|Delete>Method(source, type[, entity], path)` or `executeMethodWithoutPath`.
+  Headers and query strings added by the base are not checked.
 * It does not read OpenAPI files, queues or gRPC. Routes generated from an OpenAPI file, such as
   Dependency-Track's API v2, are not seen unless the generated sources are present.
 * It cannot tell whether a record belongs to the caller, whether a state allows an operation,

@@ -89,6 +89,7 @@ class JavaType:
     annotations: list[Annotation]
     fields: list[Variable] = field(default_factory=list)
     methods: list[Method] = field(default_factory=list)
+    constructors: list[Method] = field(default_factory=list)
     extends: list[TypeRef] = field(default_factory=list)
     implements: list[TypeRef] = field(default_factory=list)
     package: str = ""
@@ -282,12 +283,12 @@ class _Parser:
                     self.i = start + 1
                     continue
                 if self.peek() == "(" or self.peek() == "{":  # constructor or compact constructor
-                    if self.peek() == "(":
-                        self.balanced("(", ")")
+                    arguments = self.params(self.balanced("(", ")")) if self.peek() == "(" else []
                     while not self.eof() and self.peek() not in ("{", ";"):
                         self.next()
                     if self.peek() == "{":
-                        self.balanced("{", "}")
+                        owner.constructors.append(Method(owner.name, None, arguments, annotations, mods,
+                                                         self.balanced("{", "}"), owner.line))
                     continue
                 if self.eof():
                     return
