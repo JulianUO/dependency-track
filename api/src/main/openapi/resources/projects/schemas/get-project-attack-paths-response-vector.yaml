@@ -1,0 +1,60 @@
+# This file is part of Dependency-Track.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) OWASP Foundation. All Rights Reserved.
+type: object
+properties:
+  capec_id:
+    type: integer
+    format: int32
+  name:
+    type: string
+  description:
+    type: string
+  likelihood:
+    type: string
+  typical_severity:
+    type: string
+  cwe_ids:
+    type: array
+    description: Weaknesses of the project's findings that this pattern exploits
+    items:
+      type: integer
+      format: int32
+  attack_technique_ids:
+    type: array
+    description: Related MITRE ATT&CK techniques
+    items:
+      type: string
+  prerequisites:
+    type: array
+    items:
+      type: string
+  mitigations:
+    type: array
+    items:
+      type: string
+  finding_count:
+    type: integer
+    format: int32
+required:
+  - capec_id
+  - name
+  - description
+  - cwe_ids
+  - attack_technique_ids
+  - prerequisites
+  - mitigations
+  - finding_count

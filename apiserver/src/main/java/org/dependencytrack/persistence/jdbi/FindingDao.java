@@ -103,6 +103,77 @@ public interface FindingDao extends PaginationSupport {
             @Nullable String analysisDetail,
             @Nullable Long totalCount) {}
 
+    /// A finding, reduced to what attack path analysis needs.
+    ///
+    /// A CVSS vector set by an analyst wins over the vectors of the vulnerability,
+    /// even those of a newer CVSS version.
+    record AttackPathFindingRow(
+            UUID componentUuid,
+            String componentName,
+            @Nullable String componentVersion,
+            UUID vulnUuid,
+            Vulnerability.Source vulnSource,
+            String vulnId,
+            @Nullable Severity vulnSeverity,
+            @Nullable List<Integer> cwes,
+            @Nullable String cvssVector,
+            @Nullable BigDecimal epssScore,
+            boolean kev,
+            @Nullable @Json List<VulnerabilityAlias> vulnAliasesJson) {}
+
+    /// Queries the findings of a project that are not suppressed, and were not
+    /// analyzed as false positive, not affected, or resolved.
+    ///
+    /// NB: No ACL condition is applied here, callers must enforce access to the project.
+    ///
+    /// @since 5.3.0
+    @SqlQuery(/* language=InjectedFreeMarker */ """
+            SELECT c."UUID" AS "componentUuid"
+                 , c."NAME" AS "componentName"
+                 , c."VERSION" AS "componentVersion"
+                 , v."UUID" AS "vulnUuid"
+                 , v."SOURCE" AS "vulnSource"
+                 , v."VULNID"
+                 , COALESCE(a."SEVERITY", v."SEVERITY") AS "vulnSeverity"
+                 , CAST(STRING_TO_ARRAY(v."CWES", ',') AS INT[]) AS "CWES"
+                 , COALESCE(
+                     NULLIF(a."CVSSV4VECTOR", '')
+                   , NULLIF(a."CVSSV3VECTOR", '')
+                   , NULLIF(a."CVSSV2VECTOR", '')
+                   , NULLIF(v."CVSSV4VECTOR", '')
+                   , NULLIF(v."CVSSV3VECTOR", '')
+                   , NULLIF(v."CVSSV2VECTOR", '')
+                   ) AS "cvssVector"
+                 , e."SCORE" AS "epssScore"
+                 , <@sql.isKevColumn vulnSource='v."SOURCE"' vulnId='v."VULNID"'/> AS "kev"
+                 , JSONB_VULN_ALIASES(v."SOURCE", v."VULNID") AS "vulnAliasesJson"
+              FROM "COMPONENT" AS c
+             INNER JOIN "COMPONENTS_VULNERABILITIES" AS cv
+                ON c."ID" = cv."COMPONENT_ID"
+             INNER JOIN "VULNERABILITY" AS v
+                ON cv."VULNERABILITY_ID" = v."ID"
+              LEFT JOIN LATERAL (
+                <@sql.epssBestRow vulnSource='v."SOURCE"' vulnId='v."VULNID"'/>
+              ) AS e ON TRUE
+              LEFT JOIN "ANALYSIS" AS a
+                ON c."ID" = a."COMPONENT_ID"
+               AND v."ID" = a."VULNERABILITY_ID"
+               AND c."PROJECT_ID" = a."PROJECT_ID"
+             WHERE c."PROJECT_ID" = :projectId
+               AND a."SUPPRESSED" IS DISTINCT FROM TRUE
+               AND (a."STATE" IS NULL OR a."STATE" NOT IN ('FALSE_POSITIVE', 'NOT_AFFECTED', 'RESOLVED'))
+               AND EXISTS(
+                 SELECT 1
+                   FROM "FINDINGATTRIBUTION" AS fa
+                  WHERE fa."COMPONENT_ID" = c."ID"
+                    AND fa."VULNERABILITY_ID" = v."ID"
+                    AND fa."DELETED_AT" IS NULL
+               )
+             ORDER BY c."ID", v."ID"
+            """)
+    @RegisterConstructorMapper(AttackPathFindingRow.class)
+    List<AttackPathFindingRow> selectAttackPathFindings(@Bind long projectId);
+
     record GroupedFindingRow(
             Vulnerability.Source vulnSource,
             String vulnId,

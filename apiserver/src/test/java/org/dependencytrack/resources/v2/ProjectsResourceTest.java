@@ -63,6 +63,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
+import static net.javacrumbs.jsonunit.core.Option.IGNORING_EXTRA_FIELDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.dependencytrack.persistence.jdbi.JdbiFactory.useJdbiHandle;
 import static org.dependencytrack.persistence.jdbi.JdbiFactory.withJdbiHandle;
@@ -88,6 +89,91 @@ public class ProjectsResourceTest extends ResourceTest {
     @AfterEach
     void afterEach() {
         Mockito.reset(FILE_STORAGE_MOCK);
+    }
+
+    @Test
+    void getProjectAttackPathsShouldReturnChainsAndAttackVectors() {
+        initializeWithPermissions(Permissions.VIEW_PORTFOLIO, Permissions.VIEW_VULNERABILITY);
+
+        final Project project = qm.createProject("acme-app", null, "1.0.0", null, null, null, null, false);
+        createFinding(project, "acme-logger", "CVE-2026-0001", 532, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N");
+        createFinding(project, "acme-serializer", "CVE-2026-0002", 502, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:H/A:N");
+
+        final Response response = jersey.target("/projects/%s/attack-paths".formatted(project.getUuid()))
+                .request()
+                .header(X_API_KEY, apiKey)
+                .get();
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThatJson(getPlainTextBody(response))
+                .withOptions(IGNORING_EXTRA_FIELDS)
+                .isEqualTo(/* language=JSON */ """
+                        {
+                          "analyzed_finding_count": 2,
+                          "unanalyzed_finding_count": 0,
+                          "chains": [
+                            {
+                              "combined_severity": "CRITICAL",
+                              "requires_user_interaction": false,
+                              "break_step_index": 0,
+                              "steps": [
+                                {
+                                  "finding": {"component_name": "acme-logger", "vuln_id": "CVE-2026-0001"},
+                                  "requires": [],
+                                  "grants": ["USER_ACCESS"],
+                                  "candidate_count": 1
+                                },
+                                {
+                                  "finding": {"component_name": "acme-serializer", "vuln_id": "CVE-2026-0002"},
+                                  "requires": ["USER_ACCESS"],
+                                  "grants": ["CODE_EXECUTION"],
+                                  "candidate_count": 1
+                                }
+                              ]
+                            }
+                          ],
+                          "attack_vectors": "${json-unit.any-array}"
+                        }
+                        """);
+    }
+
+    @Test
+    void getProjectAttackPathsShouldReturnForbiddenWithoutPermission() {
+        initializeWithPermissions(Permissions.VIEW_PORTFOLIO);
+
+        final Project project = qm.createProject("acme-app", null, "1.0.0", null, null, null, null, false);
+
+        final Response response = jersey.target("/projects/%s/attack-paths".formatted(project.getUuid()))
+                .request()
+                .header(X_API_KEY, apiKey)
+                .get();
+        assertThat(response.getStatus()).isEqualTo(403);
+    }
+
+    @Test
+    void getProjectAttackPathsShouldReturnNotFoundForUnknownProject() {
+        initializeWithPermissions(Permissions.VIEW_PORTFOLIO, Permissions.VIEW_VULNERABILITY);
+
+        final Response response = jersey.target("/projects/%s/attack-paths".formatted(UUID.randomUUID()))
+                .request()
+                .header(X_API_KEY, apiKey)
+                .get();
+        assertThat(response.getStatus()).isEqualTo(404);
+    }
+
+    private void createFinding(Project project, String componentName, String vulnId, int cwe, String cvssVector) {
+        final var component = new Component();
+        component.setProject(project);
+        component.setName(componentName);
+        qm.persist(component);
+
+        final var vulnerability = new Vulnerability();
+        vulnerability.setVulnId(vulnId);
+        vulnerability.setSource(Vulnerability.Source.NVD);
+        vulnerability.setSeverity(Severity.MEDIUM);
+        vulnerability.setCwes(List.of(cwe));
+        vulnerability.setCvssV3Vector(cvssVector);
+        qm.persist(vulnerability);
+        qm.addVulnerability(vulnerability, component, "internal");
     }
 
     @Test
