@@ -27,6 +27,7 @@ import org.dependencytrack.attackpath.AttackChain;
 import org.dependencytrack.attackpath.AttackPathAnalyzer;
 import org.dependencytrack.attackpath.AttackVectorCatalog.AttackVector;
 import org.dependencytrack.attackpath.Capability;
+import org.dependencytrack.attackpath.Condition;
 import org.dependencytrack.attackpath.ProjectFinding;
 import org.dependencytrack.model.Severity;
 import org.dependencytrack.model.Vulnerability;
@@ -72,7 +73,8 @@ public final class AttackPathMapper {
                 row.cwes() != null ? Set.copyOf(row.cwes()) : Set.of(),
                 row.cvssVector(),
                 row.epssScore() != null ? row.epssScore().doubleValue() : null,
-                row.kev());
+                row.kev(),
+                "OPTIONAL".equals(row.componentScope()));
     }
 
     /// The same key for every record of a vulnerability: its CVE if it has one,
@@ -102,6 +104,10 @@ public final class AttackPathMapper {
                 .combinedSeverity(GetProjectAttackPathsResponseChain.CombinedSeverityEnum.fromValue(
                         chain.combinedSeverity().name()))
                 .requiresUserInteraction(chain.requiresUserInteraction())
+                .conditions(chain.conditions().stream()
+                        .map(Condition::name)
+                        .map(GetProjectAttackPathsResponseChain.ConditionsEnum::fromValue)
+                        .toList())
                 .steps(chain.steps().stream().map(AttackPathMapper::mapStep).toList())
                 .breakStepIndex(chain.breakStepIndex())
                 .build();

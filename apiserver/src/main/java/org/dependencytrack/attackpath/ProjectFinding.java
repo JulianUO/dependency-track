@@ -41,4 +41,5 @@ public record ProjectFinding(
         Set<Integer> cwes,
         @Nullable String cvssVector,
         @Nullable Double epssScore,
-        boolean kev) {}
+        boolean kev,
+        boolean optionalDependency) {}

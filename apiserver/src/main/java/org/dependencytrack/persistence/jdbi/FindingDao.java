@@ -119,10 +119,12 @@ public interface FindingDao extends PaginationSupport {
             @Nullable String cvssVector,
             @Nullable BigDecimal epssScore,
             boolean kev,
-            @Nullable @Json List<VulnerabilityAlias> vulnAliasesJson) {}
+            @Nullable @Json List<VulnerabilityAlias> vulnAliasesJson,
+            @Nullable String componentScope) {}
 
     /// Queries the findings of a project that are not suppressed, and were not
-    /// analyzed as false positive, not affected, or resolved.
+    /// analyzed as false positive, not affected, or resolved. Components that the BOM
+    /// marks as excluded are left out, as they are not used at runtime.
     ///
     /// NB: No ACL condition is applied here, callers must enforce access to the project.
     ///
@@ -147,6 +149,7 @@ public interface FindingDao extends PaginationSupport {
                  , e."SCORE" AS "epssScore"
                  , <@sql.isKevColumn vulnSource='v."SOURCE"' vulnId='v."VULNID"'/> AS "kev"
                  , JSONB_VULN_ALIASES(v."SOURCE", v."VULNID") AS "vulnAliasesJson"
+                 , c."SCOPE" AS "componentScope"
               FROM "COMPONENT" AS c
              INNER JOIN "COMPONENTS_VULNERABILITIES" AS cv
                 ON c."ID" = cv."COMPONENT_ID"
@@ -160,6 +163,7 @@ public interface FindingDao extends PaginationSupport {
                AND v."ID" = a."VULNERABILITY_ID"
                AND c."PROJECT_ID" = a."PROJECT_ID"
              WHERE c."PROJECT_ID" = :projectId
+               AND c."SCOPE" IS DISTINCT FROM 'EXCLUDED'
                AND a."SUPPRESSED" IS DISTINCT FROM TRUE
                AND (a."STATE" IS NULL OR a."STATE" NOT IN ('FALSE_POSITIVE', 'NOT_AFFECTED', 'RESOLVED'))
                AND EXISTS(

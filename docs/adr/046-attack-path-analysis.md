@@ -47,6 +47,9 @@ We will infer chains with fixed rules, computed when a client asks for them, for
   This keeps the cost low for projects with thousands of findings.
 * Alongside the chains, we list the [CAPEC] attack patterns that apply to the project's weaknesses.
   The dictionary is generated from MITRE's export and shipped with the application.
+* A chain is flagged, not hidden, when it depends on something that the data cannot confirm.
+  These are a step with high attack complexity or attack requirements in its CVSS vector,
+  and a step in an optional dependency. Components marked as excluded are not analyzed.
 * The results are exposed in API v2. Nothing is stored, and existing severities are not changed.
 
 Catalogs of known chains, policy conditions, notifications, a user interface, and analysis across
@@ -58,6 +61,8 @@ projects are out of scope.
 * All components of a project are assumed to run in the same application. This is wrong for some
   projects, such as a container image with tools that never run.
 * The rules do not know whether vulnerable code is reachable, or how the application is deployed.
+  An advisory for a server is matched to a client application when both use the same library,
+  and nothing in the data tells them apart. Analyzing such a finding as not affected removes it.
   Results need review by a person.
 * A flaw with local attack vector is assumed to need code execution first. A file parser in a
   server application can be reached through an upload, and such chains are missed.

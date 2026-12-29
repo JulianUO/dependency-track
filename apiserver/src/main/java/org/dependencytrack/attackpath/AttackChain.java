@@ -28,11 +28,16 @@ import java.util.Set;
 /// A chain stands for a pattern: each step has interchangeable findings, of
 /// which the most likely to be exploited is shown.
 ///
+/// @param conditions     What must also be true for the chain to work. Empty if nothing is known.
 /// @param breakStepIndex Index of the step with the fewest interchangeable findings.
 ///                       Fixing all of them removes the chain.
 /// @since 5.3.0
 public record AttackChain(
-        Severity combinedSeverity, boolean requiresUserInteraction, List<Step> steps, int breakStepIndex) {
+        Severity combinedSeverity,
+        boolean requiresUserInteraction,
+        Set<Condition> conditions,
+        List<Step> steps,
+        int breakStepIndex) {
 
     /// @param candidateCount Number of findings that can play this step.
     /// @param candidates     Up to [AttackPathAnalyzer#MAX_CANDIDATES] of them.

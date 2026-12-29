@@ -73,6 +73,24 @@ class AttackPathAnalyzerTest {
     }
 
     @Test
+    void shouldFlagAndRankLastChainsThatDependOnSpecificConditions() {
+        final var gadget = finding("CVE-1", Severity.HIGH, 502, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H");
+        final var leak = finding("CVE-2", Severity.MEDIUM, 532, LEAKS_CREDENTIALS);
+        final var deserialization = finding("CVE-3", Severity.MEDIUM, 502, DESERIALIZATION_NEEDING_LOGIN);
+
+        final var chains =
+                analyzer.analyze(List.of(gadget, leak, deserialization)).chains();
+
+        assertThat(chains)
+                .first()
+                .satisfies(chain -> assertThat(chain.conditions()).isEmpty());
+        assertThat(chains)
+                .filteredOn(chain -> chain.steps().getFirst().finding().vulnId().equals("CVE-1"))
+                .isNotEmpty()
+                .allSatisfy(chain -> assertThat(chain.conditions()).containsExactly(Condition.SPECIFIC_CONDITIONS));
+    }
+
+    @Test
     void shouldNotStartChainWithFindingThatRequiresAccess() {
         final var first = finding("CVE-1", Severity.MEDIUM, 532, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N");
         final var second = finding("CVE-2", Severity.MEDIUM, 502, DESERIALIZATION_NEEDING_LOGIN);
@@ -143,6 +161,7 @@ class AttackPathAnalyzerTest {
                 Set.of(502),
                 DESERIALIZATION_NEEDING_LOGIN,
                 null,
+                false,
                 false);
 
         assertThat(analyzer.analyze(List.of(fromNvd, fromGitHub)).chains()).isEmpty();
@@ -200,6 +219,7 @@ class AttackPathAnalyzerTest {
                 Set.of(cwe),
                 vector,
                 null,
-                kev);
+                kev,
+                false);
     }
 }

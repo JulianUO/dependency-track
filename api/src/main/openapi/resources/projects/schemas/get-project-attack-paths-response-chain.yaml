@@ -24,6 +24,15 @@ properties:
       - MEDIUM
   requires_user_interaction:
     type: boolean
+  conditions:
+    type: array
+    description: |-
+      What must also be true for the chain to work, and cannot be checked from the data.
+      `SPECIFIC_CONDITIONS` means that a CVSS vector states high attack complexity or
+      attack requirements. `OPTIONAL_DEPENDENCY` means that a component is optional.
+    items:
+      type: string
+      enum: [SPECIFIC_CONDITIONS, OPTIONAL_DEPENDENCY]
   steps:
     type: array
     items:
@@ -36,5 +45,6 @@ properties:
 required:
   - combined_severity
   - requires_user_interaction
+  - conditions
   - steps
   - break_step_index

@@ -114,6 +114,7 @@ public class ProjectsResourceTest extends ResourceTest {
                             {
                               "combined_severity": "CRITICAL",
                               "requires_user_interaction": false,
+                              "conditions": [],
                               "break_step_index": 0,
                               "steps": [
                                 {

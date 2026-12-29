@@ -32,6 +32,7 @@ import java.util.Set;
 record CvssProfile(
         Set<Capability> requires,
         boolean requiresUserInteraction,
+        boolean requiresSpecificConditions,
         Impact confidentiality,
         Impact integrity,
         Impact availability) {
@@ -85,6 +86,8 @@ record CvssProfile(
         return new CvssProfile(
                 requires,
                 userInteraction != null && !"N".equals(userInteraction),
+                // High attack complexity, or attack requirements in v4.
+                "H".equals(metrics.get("AC")) || "P".equals(metrics.get("AT")),
                 max(impact(metrics, "C"), impact(metrics, "VC"), impact(metrics, "SC")),
                 max(impact(metrics, "I"), impact(metrics, "VI"), impact(metrics, "SI")),
                 max(impact(metrics, "A"), impact(metrics, "VA"), impact(metrics, "SA")));

@@ -54,6 +54,7 @@ public final class AttackPathAnalyzer {
             Set<Capability> grants,
             boolean highImpact,
             boolean userInteraction,
+            Set<Condition> conditions,
             Severity severity) {}
 
     private record Group(Signature signature, List<ProjectFinding> findings) {}
@@ -67,6 +68,8 @@ public final class AttackPathAnalyzer {
     private static final Comparator<AttackChain> WORST_FIRST = Comparator.<AttackChain>comparingInt(
                     chain -> chain.combinedSeverity().getLevel())
             .reversed()
+            // Chains that are known to depend on something else come after those that are not.
+            .thenComparing(chain -> !chain.conditions().isEmpty())
             .thenComparing(Comparator.<AttackChain>comparingLong(chain -> chain.steps().stream()
                             .filter(step -> step.finding().kev())
                             .count())
@@ -180,7 +183,20 @@ public final class AttackPathAnalyzer {
                 CapabilityRules.grants(finding.cwes(), profile),
                 profile.confidentiality() == Impact.HIGH || profile.integrity() == Impact.HIGH,
                 profile.requiresUserInteraction(),
+                conditionsOf(finding, profile),
                 finding.severity());
+    }
+
+    private static Set<Condition> conditionsOf(ProjectFinding finding, CvssProfile profile) {
+        final var conditions = EnumSet.noneOf(Condition.class);
+        if (profile.requiresSpecificConditions()) {
+            conditions.add(Condition.SPECIFIC_CONDITIONS);
+        }
+        if (finding.optionalDependency()) {
+            conditions.add(Condition.OPTIONAL_DEPENDENCY);
+        }
+
+        return conditions;
     }
 
     private static boolean needs(Group group, Set<Capability> held) {
@@ -230,6 +246,7 @@ public final class AttackPathAnalyzer {
         final var steps = new ArrayList<AttackChain.Step>(path.size());
         int breakStepIndex = 0;
         boolean userInteraction = false;
+        final var conditions = EnumSet.noneOf(Condition.class);
         for (final Group group : path) {
             final ProjectFinding representative = group.findings().stream()
                     .filter(finding -> !usedVulnerabilities.contains(finding.vulnerabilityKey()))
@@ -241,6 +258,7 @@ public final class AttackPathAnalyzer {
 
             usedVulnerabilities.add(representative.vulnerabilityKey());
             userInteraction |= group.signature().userInteraction();
+            conditions.addAll(group.signature().conditions());
             steps.add(new AttackChain.Step(
                     representative,
                     group.signature().requires(),
@@ -252,7 +270,7 @@ public final class AttackPathAnalyzer {
             }
         }
 
-        chains.add(new AttackChain(combinedSeverity, userInteraction, List.copyOf(steps), breakStepIndex));
+        chains.add(new AttackChain(combinedSeverity, userInteraction, conditions, List.copyOf(steps), breakStepIndex));
     }
 
     private static double epss(ProjectFinding finding) {
