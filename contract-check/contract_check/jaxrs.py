@@ -9,24 +9,14 @@ Branches are not evaluated, so a parameter added inside an `if` counts as sent.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
-from .javasrc import JavaType, Method, Token, TypeRef, Variable, _Parser, split_commas, unquote
+from .javasrc import JavaType, Method, Token, TypeRef, Variable, _Parser, split_commas
+from .urls import Target, Urls
 
 VERBS = {"get": "GET", "post": "POST", "put": "PUT", "delete": "DELETE", "head": "HEAD", "options": "OPTIONS"}
 BUILD = {"buildGet": "GET", "buildPost": "POST", "buildPut": "PUT", "buildDelete": "DELETE"}
 HOLDERS = {"WebTarget", "Builder", "Invocation.Builder"}
-
-
-@dataclass(frozen=True)
-class Target:
-    path: str = ""  # literals, with \0 where a value is only known at run time
-    host: str | None = None
-    base_known: bool = False  # False: a path prefix may be hidden in the configured base URL
-    hint: frozenset = frozenset()  # words that name the base URL, to tell which service it is
-    query: frozenset = frozenset()
-    headers: frozenset | None = frozenset()
-    requested: bool = False
 
 
 def uses_jaxrs_client(decl: JavaType) -> bool:
@@ -34,8 +24,8 @@ def uses_jaxrs_client(decl: JavaType) -> bool:
 
 
 class Evaluator:
-    def __init__(self, decl: JavaType, constants: dict[str, str], close, resolve=lambda term: None):
-        self.decl, self.constants, self.close, self.resolve = decl, constants, close, resolve
+    def __init__(self, decl: JavaType, urls: Urls):
+        self.decl, self.urls, self.close = decl, urls, urls.close
         self.found: list[dict] = []
         self.unread = 0
         self.helpers: dict[str, Target | None] = {}
@@ -45,84 +35,6 @@ class Evaluator:
                 self.scan(Method("<field>", None, [], [], set(), [*_name_equals(f), *f.init], f.line), dict(self.fields), quiet=True)
         for method in [*decl.constructors, *(m for m in decl.methods if any(a.name == "PostConstruct" for a in m.annotations))]:
             self.scan(method, dict(self.fields), quiet=True)
-
-    # --- base URL ------------------------------------------------------------
-
-    def hint(self, tokens: list[Token], method: Method) -> frozenset:
-        words = set()
-        for tok in tokens:
-            if tok.kind == "str":
-                words.add(unquote(tok.text))
-            elif tok.kind == "id":
-                words.add(tok.text)
-                for v in [*method.params, *self.decl.fields]:
-                    if v.name == tok.text:
-                        words |= {unquote(t.text) for a in v.annotations for part in a.args.values() for t in part if t.kind == "str"}
-                        words |= {unquote(t.text) for t in v.init if t.kind == "str"}
-        return frozenset(words)
-
-    def text(self, tokens: list[Token]) -> str:
-        """A string expression, with \\0 for each part that is not a literal or a constant."""
-        terms: list[list[Token]] = [[]]
-        depth = 0
-        for tok in tokens:
-            depth += tok.text == "("
-            depth -= tok.text == ")"
-            if tok.text == "+" and depth == 0:
-                terms.append([])
-            else:
-                terms[-1].append(tok)
-        out = ""
-        for term in terms:
-            if [t.text for t in term[:4]] == ["String", ".", "format", "("]:
-                arguments = split_commas(term[4:-1])
-                values = iter(self.text(a) for a in arguments[1:])
-                out += re.sub(r"%[sd]", lambda _: next(values, "\0"), self.text(arguments[0])) if arguments else "\0"
-            elif len(term) == 1 and term[0].kind == "str":
-                out += unquote(term[0].text)
-            elif len(term) == 1 and term[0].text in self.constants:
-                out += self.constants[term[0].text]
-            else:
-                value = self.resolve(term)
-                out += "\0" if value is None else value
-        return out
-
-    def expand(self, tokens: list[Token], method: Method, seen: frozenset = frozenset()) -> list[Token]:
-        """Replaces local `String` variables with the expression they were declared with."""
-        body, out, depth = method.body, [], 0
-        for tok in tokens:
-            replacement = None
-            if tok.kind == "id" and depth == 0 and tok.text not in seen:
-                words = [t.text for t in body]
-                changed = sum(w == tok.text and (words[k + 1] == "=" != words[k + 2] or words[k + 1 : k + 3] == ["+", "="])
-                              for k, w in enumerate(words[:-2])) > 1
-                for j in range(1, len(body) - 2) if not changed else ():
-                    if body[j].text == tok.text and body[j - 1].text in ("String", "var") and body[j + 1].text == "=":
-                        end, level = j + 2, 0
-                        while end < len(body) and not (body[end].text == ";" and level == 0):
-                            level += body[end].text == "("
-                            level -= body[end].text == ")"
-                            end += 1
-                        replacement = self.expand(body[j + 2 : end], method, seen | {tok.text})
-                        break
-            depth += tok.text == "("
-            depth -= tok.text == ")"
-            out += replacement or [tok]
-        return out
-
-    def base(self, tokens: list[Token], method: Method) -> Target:
-        tokens = self.expand(tokens, method)
-        url = self.text(tokens)
-        hint = self.hint(tokens, method)
-        absolute = re.match(r"https?://([\w.-]+)(?::(?:\d+|\0))?", url)
-        if absolute:
-            host = absolute.group(1).split(".")[0]
-            host = None if host == "localhost" or host.isdigit() else host
-            return Target(url[absolute.end() :], host, True, hint)
-        if built := re.match(r"https?://[^/]*", url):  # the host is only known at run time
-            url = url[built.end() :]
-        literal = url.lstrip("\0")
-        return Target(literal if literal.startswith("/") else "", None, False, hint)
 
     # --- chains --------------------------------------------------------------
 
@@ -160,7 +72,7 @@ class Evaluator:
             state, start, position, matched = None, i, i + 1, False
             if word == "target" and previous == "." and i + 1 < len(body) and body[i + 1].text == "(":
                 end = self.close(body, i + 1)
-                state, position, matched = self.base(body[i + 2 : end], method), end + 1, True
+                state, position, matched = self.urls.target(body[i + 2 : end], method), end + 1, True
                 start = self.receiver_start(body, i - 1)
             elif body[i].kind == "id" and own and word in env and i + 1 < len(body) and body[i + 1].text == ".":
                 state, matched = env[word], True
@@ -185,18 +97,18 @@ class Evaluator:
                         break
                     continue
                 if name == "path" and args:
-                    state = replace(state, path=f"{state.path}/{self.text(args[0])}")
+                    state = replace(state, path=f"{state.path}/{self.urls.text(args[0], method)}")
                 elif name == "queryParam" and args:
-                    key = self.text(args[0])
+                    key = self.urls.text(args[0], method)
                     state = replace(state, query=state.query | {key})
                 elif name == "request":
                     state = replace(state, requested=True)
                 elif name == "header" and args and state.headers is not None:
-                    state = replace(state, headers=state.headers | {self.text(args[0])})
+                    state = replace(state, headers=state.headers | {self.urls.text(args[0], method)})
                 elif name in ("headers", "register"):
                     state = replace(state, headers=None)
                 elif state.requested and (name in VERBS or name in BUILD or name == "method"):
-                    verb = VERBS.get(name) or BUILD.get(name) or (self.text(args[0]) if args else "")
+                    verb = VERBS.get(name) or BUILD.get(name) or (self.urls.text(args[0], method) if args else "")
                     rest = args[1:] if name == "method" else args
                     call = {"method": verb.upper(), "state": state, "line": line, "body": None, "response": None, "owner": method.name}
                     if rest and verb in ("POST", "PUT", "PATCH", "DELETE") and [t.text for t in rest[0][:2]] == ["Entity", "."]:

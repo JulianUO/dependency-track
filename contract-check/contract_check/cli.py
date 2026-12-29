@@ -89,6 +89,8 @@ def as_text(findings: list[Finding], analysis: Analysis, scope: str) -> str:
         f"{c['calls_not_verified'] + c['calls_ambiguous']} not verified), {c['payloads_compared']} payload types compared, "
         f"{c['payloads_not_verified'] + c['bodies_not_verified']} payloads not verified")
     if unmatched := c["calls"] - c["calls_matched"]:
+        if c["calls_external"]:
+            lines.append(f"{c['calls_external']} outbound calls go to systems declared external")
         lines.append(f"CONTRACT NOT CHECKED for {unmatched} of {c['calls']} outbound calls: they were not matched to a route. "
                      "A result without findings says nothing about them.")
     if c["unreadable_files"]:

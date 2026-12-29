@@ -396,6 +396,11 @@ class Analysis:
             call = replace(call, target=self.named_target(service, call.hint))
             hinted = bool(call.target)
         # One literal segment and no name for the target is a guess: it never fails a build.
+        if call.partial and not call.target:
+            names = {re.sub(r"[^a-z0-9]", "", w.lower()) for w in [*call.hint, call.owner.split(".")[0]]}
+            if any(re.sub(r"[^a-z0-9]", "", x.lower()) in n for x in self.external for n in names if len(x) >= 4):
+                self.coverage["calls_external"] += 1
+                return
         literals = sum(p not in ("", "{}") for p in call.path.split("/"))
         self.cap = WARNING if call.partial and not hinted and literals < 2 else ERROR
         targets = self.targets(service, call)

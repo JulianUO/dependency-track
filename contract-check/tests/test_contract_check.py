@@ -241,6 +241,94 @@ class UnknownBase(unittest.TestCase):
         self.assertEqual(report["coverage"]["calls_not_verified"], 1)
 
 
+class UrlShapes(unittest.TestCase):
+    PROVIDER = """
+        @RestController
+        class WidgetController {
+            @GetMapping("/widgets/{id}") public String one(@PathVariable String id) { return null; }
+            @GetMapping("/widgets/status") public String status() { return null; }
+            @PostMapping("/widgets/reversal/{id}") public void reverse(@PathVariable String id) { }
+            @GetMapping("/realms/{realm}/users") public String users(@PathVariable String realm) { return null; }
+            @GetMapping("/widgets/by-number/{n}") public String byNumber(@PathVariable String n) { return null; }
+            @PostMapping("/widgets/sync/{id}") public void sync(@PathVariable String id) { }
+        }
+    """
+    CLIENT = """
+        import org.springframework.web.client.RestTemplate;
+        import org.springframework.web.reactive.function.client.WebClient;
+        class Client {
+            private static final String SEGMENT = "widgets";
+            private RestTemplate restTemplate;
+            private WebClient webClient;
+            void builder(String id) {
+                URI u = UriComponentsBuilder.fromUriString(props.getStockUrl()).pathSegment(SEGMENT).pathSegment(id).build().encode().toUri();
+                restTemplate.exchange(u, HttpMethod.GET, entity, String.class);
+            }
+            void lambda() { webClient.get().uri(b -> b.path(Uris.STATUS).queryParam("id", 1).build()).retrieve(); }
+            void helper(String id) { restTemplate.getForObject(admin("by-number", id).build().toUri(), String.class); }
+            void reverse(Object body, String id) {
+                String url = stockUrl + "/widgets/reversal/" + id;
+                restTemplate.postForEntity(url, body, String.class);
+            }
+            void staticRoute(String realm) { webClient.get().uri(Uris.users(realm)).retrieve(); }
+            private UriComponentsBuilder admin(String action, String id) {
+                return UriComponentsBuilder.fromHttpUrl(stockUrl).path("/widgets").pathSegment(action, id);
+            }
+        }
+        final class Uris {
+            static final String STATUS = "/widgets/status";
+            static final String REALMS = "/realms/";
+            static String users(String realm) { return REALMS + realm + "/users"; }
+        }
+        class Repo extends BaseRepo {
+            public String getBaseUrl() { return stockUrl + "/widgets/"; }
+            String a(String n) { return executeGetMethod(S, String.class, "by-number/".concat(n)); }
+            void b(String id) { executeMethodWithoutPath(S, "POST", String.class, null, "sync/" + id); }
+        }
+    """
+
+    def run_pair(self, extra_files=None, config=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"stock/A.java": self.PROVIDER, "shop/Client.java": self.CLIENT, **(extra_files or {})}
+            for name, source in files.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(source)
+            args = [Path(tmp) / "shop", Path(tmp) / "stock"]
+            if config:
+                (Path(tmp) / "c.json").write_text(json.dumps(config))
+                args += ["--config", Path(tmp) / "c.json"]
+            return findings(*args)
+
+    def test_builders_helpers_static_routes_locals_and_concat(self):
+        report = self.run_pair()
+        self.assertEqual(report["findings"], [])
+        self.assertEqual((report["coverage"]["calls"], report["coverage"]["calls_matched"]), (7, 7))
+
+    def test_external_systems_and_integration_tests(self):
+        report = self.run_pair({
+            "shop/KeycloakClient.java": """
+                import org.springframework.web.client.RestTemplate;
+                class KeycloakClient { RestTemplate restTemplate;
+                    void t() { restTemplate.getForObject(url + "/protocol/token", String.class); } }""",
+            "shop/WidgetIT.java": """
+                import org.springframework.web.client.RestTemplate;
+                class WidgetIT { RestTemplate restTemplate; void t() { restTemplate.getForObject("/nope/x", String.class); } }""",
+        }, {"external": ["keycloak"]})
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["coverage"]["calls_external"], 1)
+        self.assertEqual(report["coverage"]["calls"], 8)
+
+    def test_a_url_that_cannot_be_read_is_not_guessed(self):
+        report = self.run_pair({"shop/Other.java": """
+            import org.springframework.web.client.RestTemplate;
+            class Other { RestTemplate restTemplate;
+                void a(String target) { restTemplate.getForObject(target, String.class); }
+                void b(String x) { restTemplate.getForObject(join("/", url, "widgets", x), String.class); }
+                void c(boolean f) { String p = "/widgets"; if (f) p += "/status"; restTemplate.getForObject(p, String.class); } }"""})
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["coverage"]["calls_unmatched"], 3)
+
+
 class ManualValidation(unittest.TestCase):
     def test_validate_property_on_each_element_of_a_list(self):
         with tempfile.TemporaryDirectory() as tmp:

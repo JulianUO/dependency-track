@@ -91,6 +91,11 @@ or calls something outside your control.
   missing-route findings are suppressed for that service.
 * Jackson is read from field names, getters, `@JsonProperty`, `@JsonAlias` and `@JsonFormat`.
   Global naming strategies and mix-ins are not.
+* URLs are read from literals, constants, `+`, `concat`, `String.format`, local variables, URI builders, and
+  helpers or static methods that are a single `return`. A URL received as a parameter, loaded from data,
+  or assembled in a loop or a branch is not guessed. Calls in `*IT.java` files are skipped.
+* Name systems you do not own in `external` (such as `keycloak`): their calls are counted apart.
+  An alias in `services` that appears in a URL property name tells apart services with the same route.
 * JAX-RS `client.target` calls are followed through fields, locals and helper methods of the same class.
   A target received from another class is counted as not verified.
   When the base URL comes from configuration, only the end of the path is compared, and its name
