@@ -84,8 +84,8 @@ or calls something outside your control.
 
 ## Limits
 
-* A clean run does not mean the contracts are correct. The summary says how many calls and payloads
-  could not be verified: maps, generic JSON, computed URLs, custom serialization and ambiguous names are skipped.
+* A clean run does not mean the contracts are correct. The summary says how many calls were not matched
+  to a route, and how many payloads could not be verified: maps, generic JSON, computed URLs, custom serialization and ambiguous names are skipped.
 * JavaScript and TypeScript callers are checked for route and method only, not for payloads.
 * When a route cannot be read (an unknown constant, an interface that is not in the sources),
   missing-route findings are suppressed for that service.

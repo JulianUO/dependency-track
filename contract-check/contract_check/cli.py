@@ -88,6 +88,9 @@ def as_text(findings: list[Finding], analysis: Analysis, scope: str) -> str:
         f"Read: {c['endpoints']} endpoints, {c['calls']} outbound calls ({c['calls_matched']} matched to a route, "
         f"{c['calls_not_verified'] + c['calls_ambiguous']} not verified), {c['payloads_compared']} payload types compared, "
         f"{c['payloads_not_verified'] + c['bodies_not_verified']} payloads not verified")
+    if unmatched := c["calls"] - c["calls_matched"]:
+        lines.append(f"CONTRACT NOT CHECKED for {unmatched} of {c['calls']} outbound calls: they were not matched to a route. "
+                     "A result without findings says nothing about them.")
     if c["unreadable_files"]:
         lines.append(f"{c['unreadable_files']} files could not be read")
     if analysis.unconnected:
@@ -99,7 +102,7 @@ def as_text(findings: list[Finding], analysis: Analysis, scope: str) -> str:
 def as_json(findings: list[Finding], analysis: Analysis) -> str:
     return json.dumps({
         "findings": [{**f.__dict__, "fingerprint": f.fingerprint} for f in findings],
-        "coverage": dict(analysis.coverage),
+        "coverage": {**analysis.coverage, "calls_unmatched": analysis.coverage["calls"] - analysis.coverage["calls_matched"]},
         "not_connected": {k: sorted(v) for k, v in analysis.unconnected.items()},
     }, indent=2)
 

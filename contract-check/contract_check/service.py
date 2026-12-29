@@ -257,10 +257,16 @@ def _inherit(service: Service, decl: JavaType) -> JavaType:
     if decl.kind != "class" or "abstract" in (getattr(decl, "modifiers", None) or set()):
         return decl
     parents, unknown = _supertypes(service, decl, {decl.qualified})
-    methods = {(m.name, len(m.params)): m for m in decl.methods}
+    signature = lambda m: (m.name, tuple(p.type.name for p in m.params))
+    methods = {signature(m): m for m in decl.methods}  # by parameter types: overloads map different routes
     for parent in parents:
         for inherited in parent.methods:
-            key = (inherited.name, len(inherited.params))
+            key = signature(inherited)
+            if key not in methods:  # a generic parameter is named differently on each side
+                alike = [k for k, m in methods.items() if m.name == inherited.name and len(m.params) == len(inherited.params)
+                         and any(a.name == "Override" for a in m.annotations)
+                         and any(len(p.type.name) <= 2 for p in inherited.params)]
+                key = alike[0] if len(alike) == 1 else key
             own = methods.get(key)
             if own is None:
                 methods[key] = inherited

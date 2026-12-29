@@ -202,6 +202,32 @@ class UnknownBase(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertEqual(report["coverage"]["calls_matched"], 3)
 
+    def test_overloaded_handlers_keep_every_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for service, source in (
+                    ("stock", """
+                        @RestController @RequestMapping("/widgets")
+                        class WidgetController {
+                            @GetMapping("/{id}") public String find(@PathVariable String id) { return null; }
+                            @GetMapping("") public String find(HttpServletRequest request) { return null; }
+                            @PutMapping("/{id}") public void save(@PathVariable String id) { }
+                        }"""),
+                    ("shop", """
+                        @FeignClient(name = "stock")
+                        interface Stock {
+                            @GetMapping("/widgets/{id}") String one(@PathVariable("id") String id);
+                            @GetMapping("/widgets") String all();
+                        }""")):
+                (Path(tmp) / service).mkdir()
+                (Path(tmp) / service / "A.java").write_text(source)
+            report = findings(Path(tmp) / "shop", Path(tmp) / "stock")
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["coverage"]["calls_unmatched"], 0)
+
+    def test_unmatched_calls_are_stated_in_the_summary(self):
+        _, out, _ = run(FIXTURES / "orders-service", FIXTURES / "payments-service")
+        self.assertRegex(out, r"CONTRACT NOT CHECKED for \d+ of \d+ outbound calls")
+
     def test_an_unnamed_target_never_fails_the_build(self):
         report = self.run_pair("""
             import jakarta.ws.rs.client.Entity;
