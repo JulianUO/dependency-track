@@ -30,12 +30,12 @@ class Target:
 
 
 def uses_jaxrs_client(decl: JavaType) -> bool:
-    return any(".ws.rs.client" in i for i in decl.imports)
+    return any(".ws.rs" in i for i in decl.imports)
 
 
 class Evaluator:
-    def __init__(self, decl: JavaType, constants: dict[str, str], close):
-        self.decl, self.constants, self.close = decl, constants, close
+    def __init__(self, decl: JavaType, constants: dict[str, str], close, resolve=lambda term: None):
+        self.decl, self.constants, self.close, self.resolve = decl, constants, close, resolve
         self.found: list[dict] = []
         self.unread = 0
         self.helpers: dict[str, Target | None] = {}
@@ -76,13 +76,15 @@ class Evaluator:
         for term in terms:
             if [t.text for t in term[:4]] == ["String", ".", "format", "("]:
                 arguments = split_commas(term[4:-1])
-                out += re.sub(r"%[sd]", "\0", self.text(arguments[0])) if arguments else "\0"
+                values = iter(self.text(a) for a in arguments[1:])
+                out += re.sub(r"%[sd]", lambda _: next(values, "\0"), self.text(arguments[0])) if arguments else "\0"
             elif len(term) == 1 and term[0].kind == "str":
                 out += unquote(term[0].text)
             elif len(term) == 1 and term[0].text in self.constants:
                 out += self.constants[term[0].text]
             else:
-                out += "\0"
+                value = self.resolve(term)
+                out += "\0" if value is None else value
         return out
 
     def expand(self, tokens: list[Token], method: Method, seen: frozenset = frozenset()) -> list[Token]:
@@ -91,7 +93,10 @@ class Evaluator:
         for tok in tokens:
             replacement = None
             if tok.kind == "id" and depth == 0 and tok.text not in seen:
-                for j in range(1, len(body) - 2):
+                words = [t.text for t in body]
+                changed = sum(w == tok.text and (words[k + 1] == "=" != words[k + 2] or words[k + 1 : k + 3] == ["+", "="])
+                              for k, w in enumerate(words[:-2])) > 1
+                for j in range(1, len(body) - 2) if not changed else ():
                     if body[j].text == tok.text and body[j - 1].text in ("String", "var") and body[j + 1].text == "=":
                         end, level = j + 2, 0
                         while end < len(body) and not (body[end].text == ";" and level == 0):
@@ -114,6 +119,8 @@ class Evaluator:
             host = absolute.group(1).split(".")[0]
             host = None if host == "localhost" or host.isdigit() else host
             return Target(url[absolute.end() :], host, True, hint)
+        if built := re.match(r"https?://[^/]*", url):  # the host is only known at run time
+            url = url[built.end() :]
         literal = url.lstrip("\0")
         return Target(literal if literal.startswith("/") else "", None, False, hint)
 
@@ -236,6 +243,11 @@ class Evaluator:
             else:
                 break
         return max(i, 0)
+
+
+def trim_query(path: str) -> str:
+    """`"/search" + filters`: a value stuck to a segment is a query string, not part of the route."""
+    return re.sub(r"(?<=[^/=\0])\0+$", "", path)
 
 
 def _set_response(call: dict, ref: TypeRef | None) -> None:

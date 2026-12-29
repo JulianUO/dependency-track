@@ -321,11 +321,16 @@ def split_commas(tokens: list[Token], angles: bool = False) -> list[list[Token]]
     opening = {"(", "{", "["} | ({"<"} if angles else set())
     closing = {")", "}", "]"} | ({">"} if angles else set())
     parts: list[list[Token]] = [[]]
-    depth = 0
+    depth = generic = 0
     for tok in tokens:
         depth += tok.text in opening
         depth -= tok.text in closing
-        if tok.text == "," and depth == 0:
+        # In expressions `<` opens a type list only after `new Type`; elsewhere it compares.
+        if not angles and tok.text == "<" and (generic or (len(parts[-1]) > 1 and parts[-1][-2].text == "new")):
+            generic += 1
+        elif generic and tok.text == ">":
+            generic -= 1
+        if tok.text == "," and depth == 0 and not generic:
             parts.append([])
         else:
             parts[-1].append(tok)

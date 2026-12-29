@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .jaxrs import HOLDERS, Evaluator, uses_jaxrs_client
+from .jaxrs import HOLDERS, Evaluator, trim_query, uses_jaxrs_client
 from .javasrc import _Parser, Annotation, JavaType, Method, Token, TypeRef, Variable, parse, split_commas, unquote
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".idea"}
@@ -111,6 +111,14 @@ def constant(service: Service, context: JavaType, tokens: list[Token], seen: fro
             return None
         owner = context if len(words) == 1 else service.resolve(TypeRef(words[-3]), context)
         found = next((f for f in owner.fields if f.name == words[-1] and f.init), None) if owner else None
+        if found is None and len(words) == 1:
+            owners = _supertypes(service, context, {context.qualified})[0]
+            owners += [t for i in context.imports if i.endswith(f".{words[0]}")
+                       for t in [service.resolve(TypeRef(i.split(".")[-2]), context)] if t]
+            for candidate in owners:
+                if found := next((f for f in candidate.fields if f.name == words[0] and f.init), None):
+                    owner = candidate
+                    break
         if found is None or (owner.kind != "interface" and "final" not in found.modifiers) or (owner.qualified, found.name) in seen:
             return None
         value = constant(service, owner, found.init, seen | {(owner.qualified, found.name)})
@@ -210,12 +218,16 @@ def load(name: str, root: Path, prefix: str | None = None, aliases: list[str] | 
     for decl in java:
         service.types.setdefault(decl.name, []).append(decl)
     base = prefix if prefix is not None else context
-    application = next((a.strings("value")[0] for t in java if (a := annotation(t.annotations, "ApplicationPath")) and a.strings("value")), "")
+    applications: dict[str, str] = {}
+    for t in java:
+        if found := annotation(t.annotations, "ApplicationPath"):
+            applications[_module(root, t.path)] = next(iter(mapped_paths(service, t, found)), "")
     for decl in java:
         if annotation(decl.annotations, "FeignClient", "RegisterRestClient") or (decl.kind == "interface" and annotation(decl.annotations, "HttpExchange")):
             _feign(service, decl)
         else:
-            _endpoints(service, _inherit(service, decl), base, application if prefix is None else "")
+            _endpoints(service, _inherit(service, decl), base, applications.get(_module(root, decl.path), next(iter(applications.values()))
+                       if len(applications) == 1 else "") if prefix is None else "")
         for method in decl.methods:
             _rest_calls(service, decl, method)
         if uses_jaxrs_client(decl):
@@ -264,6 +276,14 @@ def _inherit(service: Service, decl: JavaType) -> JavaType:
         if any(annotation(m.annotations, "Override") and not annotation(m.annotations, "Path", *SPRING_VERBS, *JAXRS_VERBS) for m in methods.values()):
             service.open_routes = True
     return replace(decl, annotations=annotations, methods=list(methods.values()))
+
+
+def _module(root: Path, rel: str) -> str:
+    """The closest directory with a build file."""
+    for parent in Path(rel).parents:
+        if any((root / parent / name).is_file() for name in BUILD_FILES):
+            return parent.as_posix()
+    return "."
 
 
 def _spring_mapping(annotations: list[Annotation]) -> tuple[list[str], Annotation] | None:
@@ -535,7 +555,7 @@ def _rest_calls(service: Service, decl: JavaType, method: Method) -> None:
 def _jaxrs_calls(service: Service, decl: JavaType) -> None:
     constants = {f.name: c for f in decl.fields
                  if "final" in f.modifiers and f.init and (c := constant(service, decl, f.init)) is not None}
-    evaluator = Evaluator(decl, constants, _close)
+    evaluator = Evaluator(decl, constants, _close, lambda term: constant(service, decl, term))
     for method in decl.methods:
         if method.returns and method.returns.name in HOLDERS:
             continue
@@ -545,7 +565,7 @@ def _jaxrs_calls(service: Service, decl: JavaType) -> None:
     service.unread_calls += evaluator.unread
     for found in evaluator.found:
         state, method = found["state"], found["method_ref"]
-        path = normalize_path(state.path.replace("\0", "{}"))
+        path = normalize_path(trim_query(state.path).replace("\0", "{}"))
         if not any(part != "{}" for part in path.split("/") if part):
             service.unread_calls += 1
             continue
@@ -559,23 +579,31 @@ def _jaxrs_calls(service: Service, decl: JavaType) -> None:
 EXECUTE = re.compile(r"execute(Get|Post|Put|Patch|Delete)Method$|executeMethodWithoutPath$")
 
 
+def _is_timeout(expression: list[Token]) -> bool:
+    return expression[0].kind == "num" or any("timeout" in t.text.lower() for t in expression if t.kind == "id")
+
+
 def _base_class_calls(service: Service, decl: JavaType) -> None:
     """Repositories that extend an HTTP base class: the subclass gives `getBaseUrl()` and calls
     `execute<Verb>Method(source, type[, entity], path, ...)`."""
-    getter = next((m for m in decl.methods if m.name == "getBaseUrl" and not m.params and m.body), None)
-    if getter is None:
+    calls = [(m, j, t) for m in decl.methods for j, t in enumerate(m.body[:-1]) if EXECUTE.match(t.text) and m.body[j + 1].text == "("]
+    if not calls:
         return
-    constants = {f.name: c for f in decl.fields
-                 if "final" in f.modifiers and f.init and (c := constant(service, decl, f.init)) is not None}
-    evaluator = Evaluator(decl, constants, _close)
+    chain = [decl, *_supertypes(service, decl, {decl.qualified})[0]]
+    owner, getter = next(((t, m) for t in chain for m in t.methods if m.name == "getBaseUrl" and not m.params and m.body), (None, None))
+    if getter is None:
+        if decl.extends:
+            service.unread_calls += len(calls)
+        return
+    constants = {f.name: c for t in reversed(chain) for f in t.fields
+                 if "final" in f.modifiers and f.init and (c := constant(service, t, f.init)) is not None}
+    resolve = lambda term: constant(service, decl, term)
     words = [t.text for t in getter.body]
     returned = getter.body[words.index("return") + 1 : -1] if "return" in words else []
-    base = evaluator.base(returned, getter)
-    for method in decl.methods:
-        body = method.body
-        for j, tok in enumerate(body[:-1]):
-            if not EXECUTE.match(tok.text) or body[j + 1].text != "(":
-                continue
+    base = Evaluator(owner, constants, _close, resolve).base(returned, getter)
+    evaluator = Evaluator(decl, constants, _close, resolve)
+    for method, j, tok in calls:
+            body = method.body
             args = split_commas(body[j + 2 : _close(body, j + 1)])
             verb, sent, url = EXECUTE.match(tok.text).group(1), None, None
             if verb is None:  # (source, "VERB", type, entity[, id])
@@ -583,15 +611,15 @@ def _base_class_calls(service: Service, decl: JavaType) -> None:
                     service.unread_calls += 1
                     continue
                 verb, type_at, sent = unquote(args[1][0].text), 2, args[3] if len(args) > 3 else None
-                url = "/\0" if len(args) > 4 else ""
+                url = "/\0" if len(args) > 4 and not _is_timeout(args[4]) else ""
             else:
                 type_at = 1
                 with_entity = verb in ("Post", "Put", "Patch")
                 sent = args[2] if with_entity and len(args) > 2 else None
-                position = 3 if with_entity else 2
-                if len(args) > position:
-                    url = evaluator.text(evaluator.expand(args[position], method))
-            path = normalize_path((base.path + (url or "")).replace("\0", "{}"))
+                path_arg = next((a for a in args[3 if with_entity else 2 :] if not _is_timeout(a)), None)
+                if path_arg:
+                    url = evaluator.text(evaluator.expand(path_arg, method))
+            path = normalize_path(trim_query(base.path + (url or "")).replace("\0", "{}"))
             if url is None or url.startswith("\0") or not any(p != "{}" for p in path.split("/") if p):
                 service.unread_calls += 1
                 continue

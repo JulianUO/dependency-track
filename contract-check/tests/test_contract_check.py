@@ -165,6 +165,56 @@ class JaxRsClient(unittest.TestCase):
             self.assertEqual([f for f in report["findings"] if f["rule"].startswith("CT")], [])
 
 
+class UnknownBase(unittest.TestCase):
+    PROVIDER = """
+        @ApplicationPath("/api")
+        class App {}
+        @Path("/widgets")
+        class WidgetResource {
+            @GET @Path("/{id}") public String get(@PathParam("id") String id) { return null; }
+            @POST public String create(@Valid NewWidget w) { return null; }
+        }
+        record NewWidget(@NotNull String sku) {}
+    """
+
+    def run_pair(self, client):
+        with tempfile.TemporaryDirectory() as tmp:
+            for service, source in (("stock", self.PROVIDER), ("shop", client)):
+                (Path(tmp) / service).mkdir()
+                (Path(tmp) / service / "A.java").write_text(source)
+            return findings(Path(tmp) / "shop", Path(tmp) / "stock")
+
+    def test_context_root_inherited_base_url_constants_and_timeouts(self):
+        report = self.run_pair("""
+            import static shop.Paths.ITEMS;
+            class Paths { static final String ITEMS = "/shop-web/api/widgets"; }
+            abstract class StockBase extends BaseRepo {
+                public String getBaseUrl() { return Props.get("app.stock.url"); }
+            }
+            class Repo extends StockBase {
+                String a(String id) { return executeGetMethod(S, String.class, ITEMS + "/" + id, 5000); }
+                Map<String, String> b(String id) {
+                    return executeGetMethod(S, new TypeReference<Map<String, String>>() {}, String.format("%s/%s", ITEMS, id));
+                }
+                String c(Filter f) { return executeGetMethod(S, String.class, "/widgets/search" + query(f)); }
+            }
+        """)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["coverage"]["calls_matched"], 3)
+
+    def test_an_unnamed_target_never_fails_the_build(self):
+        report = self.run_pair("""
+            import jakarta.ws.rs.client.Entity;
+            class Client {
+                void send(Charge c) { client.target(googleUrl).path("widgets").request().post(Entity.json(c)); }
+                void token() { client.target(googleUrl).path("oauth/token").request().get(); }
+            }
+            record Charge(String id) {}
+        """)
+        self.assertEqual({f["severity"] for f in report["findings"]}, {"warning"})
+        self.assertEqual(report["coverage"]["calls_not_verified"], 1)
+
+
 class ManualValidation(unittest.TestCase):
     def test_validate_property_on_each_element_of_a_list(self):
         with tempfile.TemporaryDirectory() as tmp:
