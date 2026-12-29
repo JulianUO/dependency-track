@@ -248,3 +248,15 @@ update-distro-info:
 	curl -fsSL -o support/os-distro-metadata/src/main/resources/org/dependencytrack/support/distrometadata/LICENSE \
 		https://salsa.debian.org/debian/distro-info-data/-/raw/main/debian/copyright
 .PHONY: update-distro-info
+
+contract-check:
+	@if [ -z "$(REPOS)" ]; then \
+		echo 'Usage: make contract-check REPOS="path/to/service-a path/to/service-b" [ARGS="--since origin/main"]'; \
+		exit 1; \
+	fi
+	python3 contract-check/contract-check $(REPOS) $(ARGS)
+.PHONY: contract-check
+
+test-contract-check:
+	python3 -m unittest discover -s contract-check/tests
+.PHONY: test-contract-check
