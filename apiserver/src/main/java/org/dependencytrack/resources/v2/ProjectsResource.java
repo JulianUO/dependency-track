@@ -33,6 +33,9 @@ import org.dependencytrack.api.v2.model.ListProjectComponentsResponseItem;
 import org.dependencytrack.api.v2.model.ListProjectsResponse;
 import org.dependencytrack.api.v2.model.ProjectState;
 import org.dependencytrack.api.v2.model.SortDirection;
+import org.dependencytrack.attackpath.AttackPathAnalyzer;
+import org.dependencytrack.attackpath.AttackVectorCatalog;
+import org.dependencytrack.attackpath.ProjectFinding;
 import org.dependencytrack.auth.Permissions;
 import org.dependencytrack.common.pagination.Page;
 import org.dependencytrack.exception.InvalidSortFieldException;
@@ -45,6 +48,7 @@ import org.dependencytrack.persistence.jdbi.BomDao;
 import org.dependencytrack.persistence.jdbi.ComponentDao;
 import org.dependencytrack.persistence.jdbi.DependencyGraphDao;
 import org.dependencytrack.persistence.jdbi.DependencyGraphDao.ProjectGraphNode;
+import org.dependencytrack.persistence.jdbi.FindingDao;
 import org.dependencytrack.persistence.jdbi.ProjectDao;
 import org.dependencytrack.persistence.jdbi.command.CloneProjectCommand;
 import org.dependencytrack.persistence.jdbi.query.ListAllProjectsQuery;
@@ -54,6 +58,7 @@ import org.dependencytrack.pkgmetadata.PackageArtifactMetadataDao;
 import org.dependencytrack.pkgmetadata.PackageMetadata;
 import org.dependencytrack.pkgmetadata.PackageMetadataDao;
 import org.dependencytrack.resources.AbstractApiResource;
+import org.dependencytrack.resources.v2.mapping.AttackPathMapper;
 import org.dependencytrack.util.PurlUtil;
 import org.owasp.security.logging.SecurityMarkers;
 import org.slf4j.Logger;
@@ -100,6 +105,26 @@ public class ProjectsResource extends AbstractApiResource implements ProjectsApi
 
     @Inject
     private FileStorage fileStorage;
+
+    @Override
+    @PermissionRequired(Permissions.Constants.VIEW_VULNERABILITY)
+    public Response getProjectAttackPaths(final UUID uuid) {
+        final List<ProjectFinding> findings = inJdbiTransaction(getAlpineRequest(), handle -> {
+            final Long projectId = handle.attach(ProjectDao.class).getProjectId(uuid);
+            if (projectId == null) {
+                throw new NotFoundException();
+            }
+            requireProjectAccess(handle, uuid);
+
+            return AttackPathMapper.mapFindings(handle.attach(FindingDao.class).selectAttackPathFindings(projectId));
+        });
+
+        // Analyze outside the transaction, to not hold a connection for it.
+        return Response.ok(AttackPathMapper.mapResponse(
+                        new AttackPathAnalyzer().analyze(findings),
+                        AttackVectorCatalog.getInstance().match(findings)))
+                .build();
+    }
 
     @Override
     @PermissionRequired(Permissions.Constants.VIEW_PORTFOLIO)

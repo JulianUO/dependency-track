@@ -257,6 +257,8 @@ paths:
     $ref: "./resources/oauth/oauth-token.yaml"
   /projects:
     $ref: "./resources/projects/projects.yaml"
+  /projects/{uuid}/attack-paths:
+    $ref: "./resources/projects/project-attack-paths.yaml"
   /projects/{uuid}/boms/latest/content:
     $ref: "./resources/projects/project-bom-latest-content.yaml"
   /projects/{uuid}/clone:
